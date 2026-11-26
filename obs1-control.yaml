@@ -1,0 +1,49 @@
+substitutions:
+  obsid: 1
+  close_on_power_loss: 0
+
+  input_4_name: "DI 4"
+  input_5_name: "DI 5"
+  input_6_name: "DI 6"
+  input_7_name: "DI 7"
+  input_8_name: "DI 8"
+
+  relay_3_name: "Relay 3"
+  relay_4_name: "Relay 4"
+  relay_5_name: "Relay 5"
+  relay_6_name: "Relay 6"
+  relay_7_name: "Relay 7"
+  relay_8_name: "Relay 8"
+
+  # Maximum time the roof motor may run before a limit switch must be hit.
+  # Set this somewhat longer than a normal full open/close.
+  roof_max_travel_time: 90s
+
+  # If no safety/issafe message is received for this many seconds,
+  # the controller treats conditions as UNSAFE.
+  safety_timeout: "120"
+
+#################################
+##
+## Implementation:
+##
+## Relay 1 - Open Roof
+## Relay 2 - Close Roof
+##
+## Input 1 - Fully Open Relay
+## Input 2 - Fully Closed Relay
+## Input 3 - Power Sense
+##
+#################################
+
+#################################
+##
+## Stop here, do not edit below.
+##
+#################################
+
+  device_name: "obs_${obsid}_controller"
+  device_comment: "Obs ${obsid} Roof Control"
+  device_friendly: "Obs ${obsid}"
+
+<<: !include .esp32-obs-control.yaml

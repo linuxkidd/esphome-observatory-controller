@@ -1,0 +1,7 @@
+# ESPHome build artifacts
+.esphome/
+/.pioenvs/
+/.piolibdeps/
+
+# Secrets - never commit
+secrets.yaml

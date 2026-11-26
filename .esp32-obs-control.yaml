@@ -1,0 +1,789 @@
+esphome:
+  name: "${device_name}"
+  friendly_name: "${device_friendly} Roof Control"
+  min_version: 2025.5.0
+  comment: "${device_comment}"
+  name_add_mac_suffix: false
+  on_boot:
+    then:
+      - pcf85063.read_time
+
+# Waveshare ESP32-S3-ETH-8DI-8RO uses ESP32-S3-WROOM-1U-N16R8
+# -> 16 MB flash
+# -> 8 MB psram
+esp32:
+  board: esp32s3box #esp32-s3-devkitc-1
+  flash_size: 16MB
+  framework:
+    type: arduino
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+# Enable logging
+logger:
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: !secret encryption_key
+  actions:
+    # Ability to command the buzzer from Home Assistant
+    - action: rtttl_play
+      variables:
+        song_str: string
+      then:
+        - rtttl.play:
+            rtttl: !lambda 'return song_str;'
+
+# Allow Over-The-Air updates
+ota:
+- platform: esphome
+  encryption:
+    key: !secret encryption_key
+
+#wifi:
+#  ssid: !secret wifi_ssid
+#  password: !secret wifi_password
+#
+#
+#  # Enable AP when WiFi connection fails
+#  ap:
+#    ssid: ${device_name} AP
+#    password: !secret fallback_wifi_hotspot_password
+#
+# captive_portal:
+
+globals:
+  # Safety state: 0 = unsafe, 1 = safe.
+  # Assumed SAFE at boot so a reboot does not move an open roof. If no
+  # safety data arrives within ${safety_timeout}s of boot, the stale-safety
+  # watchdog marks it unsafe (last_safety_ms starts at 0 = boot time).
+  - id: global_is_safe
+    type: int
+    initial_value: '1'
+
+  # millis() timestamp of the last safety/issafe message
+  - id: last_safety_ms
+    type: uint32_t
+    initial_value: '0'
+
+  # Requested motion direction: 0 = none, 1 = open, 2 = close
+  - id: roof_target
+    type: int
+    initial_value: '0'
+
+  # Roof fault: 0 = none, 1 = open timeout, 2 = close timeout, 3 = both limits active
+  # Persisted across reboots; must be cleared with the "Clear Roof Fault" button.
+  - id: roof_fault
+    type: int
+    restore_value: true
+    initial_value: '0'
+
+#text_sensor:
+#  - platform: wifi_info
+#    ip_address:
+#      name: "${device_name} - IP Address"
+#    ssid:
+#      name: "${device_name} - Wi-Fi SSID"
+#    bssid:
+#      name: "${device_name} - Wi-Fi BSSID"
+#  - platform: version
+#    name: "${device_name} - ESPHome Version"
+#    hide_timestamp: true
+
+# Ethernet configuration - mutually exclusive with WiFi!
+ethernet:
+  type: W5500
+  clk_pin: GPIO15
+  mosi_pin: GPIO13
+  miso_pin: GPIO14
+  cs_pin: GPIO16
+  interrupt_pin: GPIO12
+text_sensor:
+  - platform: ethernet_info
+    ip_address:
+      name: "${device_name} - IP Address"
+      address_0:
+        name: "${device_name} - IP Address 0"
+      address_1:
+        name: "${device_name} - IP Address 1"
+      address_2:
+        name: "${device_name} - IP Address 2"
+      address_3:
+        name: "${device_name} - IP Address 3"
+      address_4:
+        name: "${device_name} - IP Address 4"
+    dns_address:
+      name: "${device_name} - DNS Address"
+    mac_address:
+      name: "${device_name} - MAC Address"
+
+  - platform: template
+    name: "Roof Fault"
+    id: roof_fault_text
+    icon: "mdi:alert-octagon"
+    update_interval: 2s
+    lambda: |-
+      switch (id(roof_fault)) {
+        case 0: return {"None"};
+        case 1: return {"Open timeout"};
+        case 2: return {"Close timeout"};
+        case 3: return {"Both limits active"};
+        default: return {"Unknown"};
+      }
+
+# Enable Web server
+web_server:
+  port: 80
+
+# I2C bus
+i2c:
+  sda: GPIO42
+  scl: GPIO41
+  scan: false
+  frequency: 100kHz
+  id: i2cbus
+
+pca9554:
+  - id: 'TCA9554_hub'
+    address: 0x20
+
+# RS485 / Modbus
+uart:
+  - id: modbus_uart
+    tx_pin: GPIO17
+    rx_pin: GPIO18
+    baud_rate: 38400
+    stop_bits: 1 #default to 8E1
+    data_bits: 8 #default to 8E1
+    parity: EVEN #default to 8E1
+
+# see: https://esphome.io/components/time/
+time:
+  - platform: homeassistant
+    id: homeassistant_time
+    on_time_sync:
+      then:
+        # Update the RTC when the synchronization was successful
+        pcf85063.write_time:
+  - platform: pcf85063
+    id: pcf85063_time
+
+mqtt:
+  broker: !secret mqtt_broker
+  username: !secret mqtt_user
+  password: !secret mqtt_pass
+  # Home Assistant uses the native API; don't create duplicate MQTT entities.
+  discovery: false
+
+  # Availability / heartbeat topic: ${device_name}/status
+  #   online  - on connect, and re-published every 15s as a heartbeat
+  #   offline - clean shutdown / reboot
+  #   died    - broker-sent Last Will (connection lost without a clean shutdown)
+  birth_message:
+    topic: "${device_name}/status"
+    payload: online
+    retain: true
+  will_message:
+    topic: "${device_name}/status"
+    payload: died
+    retain: true
+  shutdown_message:
+    topic: "${device_name}/status"
+    payload: offline
+    retain: true
+
+  on_json_message:
+    - topic: safety/issafe
+      then:
+        - lambda: |-
+            int safe_val = x["issafe"] | 0;
+            id(global_is_safe) = (safe_val == 1) ? 1 : 0;
+            id(last_safety_ms) = millis();
+            id(enforce_safety).execute();
+
+  # All motion requests go through roof_request (see script section), which
+  # applies the maintenance / safety / fault / limit rules.
+  # "stop" is always honoured from any source.
+  on_message:
+    # AUTOMATIC operation (observatory automation) - ignored in maintenance mode
+    - topic: roof/all/command
+      then:
+        - if:
+            condition:
+              - lambda: 'return x == "open";'
+            then:
+              - script.execute:
+                  id: roof_request
+                  dir: 1
+                  manual: false
+        - if:
+            condition:
+              - lambda: 'return x == "close";'
+            then:
+              - script.execute:
+                  id: roof_request
+                  dir: 2
+                  manual: false
+        - if:
+            condition:
+              - lambda: 'return x == "stop";'
+            then:
+              - script.execute: roof_stop
+
+    # MANUAL operation (direct per-device control) - requires maintenance mode
+    - topic: "${device_name}/roof/command"
+      then:
+        - if:
+            condition:
+              - lambda: 'return x == "open";'
+            then:
+              - script.execute:
+                  id: roof_request
+                  dir: 1
+                  manual: true
+        - if:
+            condition:
+              - lambda: 'return x == "close";'
+            then:
+              - script.execute:
+                  id: roof_request
+                  dir: 2
+                  manual: true
+        - if:
+            condition:
+              - lambda: 'return x == "stop";'
+            then:
+              - script.execute: roof_stop
+
+interval:
+  # MQTT heartbeat
+  - interval: 15s
+    then:
+      - if:
+          condition:
+            mqtt.connected:
+          then:
+            - mqtt.publish:
+                topic: "${device_name}/status"
+                payload: online
+                retain: true
+
+  # Stale safety watchdog: if the safety publisher goes quiet (including no
+  # data at all since boot), treat as unsafe.
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(global_is_safe) == 1 &&
+                     (millis() - id(last_safety_ms)) > (${safety_timeout} * 1000UL);
+          then:
+            - lambda: |-
+                ESP_LOGW("safety", "No safety/issafe message for %d s - treating as UNSAFE", ${safety_timeout});
+                id(global_is_safe) = 0;
+            - script.execute: enforce_safety
+
+script:
+  - id: enforce_safety
+    then:
+      - if:
+          condition:
+            and:
+              - lambda: 'return id(global_is_safe) == 0;'
+              - switch.is_off: maintenance_mode
+              - binary_sensor.is_off: di2
+          then:
+            - logger.log: "Safety is Unsafe! Closing Roof."
+            - script.execute:
+                id: roof_request
+                dir: 2
+                manual: false
+
+  # ---------------------------------------------------------------
+  # Roof motion
+  #
+  # Every motion path goes through roof_request(dir, manual) -> roof_motion.
+  #   dir:    1 = open, 2 = close
+  #   manual: true  = direct operator control (cover, Roof Open/Close
+  #                   switches, ${device_name}/roof/command)
+  #           false = automatic (roof/all/command, safety close, power loss)
+  #
+  # Rules:
+  #   Limits (ALWAYS, cannot be overridden):
+  #     open refused if Fully Open is active, close refused if Fully Closed
+  #     is active, and each limit switch cuts its relay the moment it trips.
+  #   Maintenance mode ON:
+  #     manual   -> allowed, safety and faults ignored
+  #     automatic-> ignored
+  #   Maintenance mode OFF:
+  #     manual   -> ignored
+  #     automatic-> open needs safe AND no fault; close needs no fault 2/3
+  #
+  # A request for the direction already in progress is ignored, so repeated
+  # commands (e.g. every safety message) do not interrupt the motor.
+  # ---------------------------------------------------------------
+  - id: roof_request
+    mode: queued
+    parameters:
+      dir: int
+      manual: bool
+    then:
+      - if:
+          condition:
+            lambda: |-
+              const char *what = (dir == 1) ? "Open" : "Close";
+              const char *src  = manual ? "manual" : "automatic";
+
+              if (id(roof_motion).is_running() && id(roof_target) == dir) return false;
+
+              // Limit switches: never overridable
+              if (dir == 1 && id(di1).state) {
+                ESP_LOGI("roof", "%s (%s) refused: Fully Open limit active", what, src);
+                return false;
+              }
+              if (dir == 2 && id(di2).state) {
+                ESP_LOGI("roof", "%s (%s) refused: Fully Closed limit active", what, src);
+                return false;
+              }
+
+              if (id(maintenance_mode).state) {
+                if (!manual) {
+                  ESP_LOGD("roof", "%s (automatic) ignored: maintenance mode", what);
+                  return false;
+                }
+                return true;  // manual in maintenance: safety & faults ignored
+              }
+
+              // Maintenance mode OFF
+              if (manual) {
+                ESP_LOGW("roof", "%s (manual) ignored: maintenance mode is off", what);
+                return false;
+              }
+              if (dir == 1) {
+                if (id(roof_fault) != 0) {
+                  ESP_LOGW("roof", "Open blocked: roof fault %d active", id(roof_fault));
+                  return false;
+                }
+                if (id(global_is_safe) != 1) {
+                  ESP_LOGW("roof", "Open blocked: conditions not safe");
+                  return false;
+                }
+              } else {
+                if (id(roof_fault) == 2 || id(roof_fault) == 3) {
+                  ESP_LOGW("roof", "Close blocked: roof fault %d active", id(roof_fault));
+                  return false;
+                }
+              }
+              return true;
+          then:
+            - script.execute:
+                id: roof_motion
+                dir: !lambda 'return dir;'
+
+  # mode: restart -> a new command always cancels any pending/active move
+  # (including the dead-time delay) before doing anything, so the last
+  # command wins and a stop can never be overtaken by a delayed start.
+  - id: roof_motion
+    mode: restart
+    parameters:
+      dir: int
+    then:
+      - lambda: 'id(roof_target) = dir;'
+      # 1. De-energize both directions
+      - switch.turn_off: relay1_gpio
+      - switch.turn_off: relay2_gpio
+      # 2. Dead time for contacts to break and motor to stop
+      - delay: 500ms
+      # 3. Energize the requested direction - re-checking the target limit,
+      #    which may have changed during the dead time. If the limit is
+      #    already active, nothing is energized and step 4 completes at once.
+      - if:
+          condition:
+            lambda: 'return dir == 1 ? id(di1).state : id(di2).state;'
+          then:
+            - logger.log: "Roof move aborted: target limit already active"
+          else:
+            - if:
+                condition:
+                  lambda: 'return dir == 1;'
+                then:
+                  - logger.log: "Roof opening"
+                  - switch.turn_on: relay1_gpio
+                else:
+                  - logger.log: "Roof closing"
+                  - switch.turn_on: relay2_gpio
+      # 4. Wait for the limit switch, bounded by the max travel time
+      - wait_until:
+          condition:
+            lambda: 'return dir == 1 ? id(di1).state : id(di2).state;'
+          timeout: ${roof_max_travel_time}
+      - switch.turn_off: relay1_gpio
+      - switch.turn_off: relay2_gpio
+      - if:
+          condition:
+            lambda: 'return !(dir == 1 ? id(di1).state : id(di2).state);'
+          then:
+            - lambda: |-
+                id(roof_fault) = (dir == 1) ? 1 : 2;
+                ESP_LOGE("roof", "Roof %s TIMEOUT: limit not reached within ${roof_max_travel_time}. Motor stopped, fault set.",
+                         dir == 1 ? "open" : "close");
+      - lambda: 'id(roof_target) = 0;'
+
+  - id: roof_stop
+    then:
+      - script.stop: roof_motion
+      - switch.turn_off: relay1_gpio
+      - switch.turn_off: relay2_gpio
+      - lambda: 'id(roof_target) = 0;'
+      - logger.log: "Roof stopped"
+
+binary_sensor:
+  - platform: status
+    name: "Status"
+
+  - platform: gpio
+    name: "Boot Button"
+    pin:
+      number: 0
+      ignore_strapping_warning: true
+      mode:
+        input: true
+      inverted: true
+    disabled_by_default: true
+    on_press:
+      then:
+        - button.press: restart_button
+
+# Digital Inputs
+  - platform: gpio
+    id: di1
+    name: "Fully Open"
+    pin:
+      number: GPIO4
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+    on_press:
+      then:
+        # Limit cuts the relay directly, independent of the motion script
+        # and of maintenance mode. Cannot be overridden.
+        - if:
+            condition:
+              switch.is_on: relay1_gpio
+            then:
+              - logger.log: "Fully Open limit reached. De-energizing Roof Open."
+              - switch.turn_off: relay1_gpio
+        - if:
+            condition:
+              binary_sensor.is_on: di2
+            then:
+              - lambda: 'id(roof_fault) = 3;'
+              - logger.log:
+                  level: ERROR
+                  format: "Both limit switches active! Stopping roof, fault set."
+              - script.execute: roof_stop
+  - platform: gpio
+    id: di2
+    name: "Fully Closed"
+    pin:
+      number: GPIO5
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+    on_press:
+      then:
+        # Limit cuts the relay directly, independent of the motion script
+        # and of maintenance mode. Cannot be overridden.
+        - if:
+            condition:
+              switch.is_on: relay2_gpio
+            then:
+              - logger.log: "Fully Closed limit reached. De-energizing Roof Close."
+              - switch.turn_off: relay2_gpio
+        - if:
+            condition:
+              binary_sensor.is_on: di1
+            then:
+              - lambda: 'id(roof_fault) = 3;'
+              - logger.log:
+                  level: ERROR
+                  format: "Both limit switches active! Stopping roof, fault set."
+              - script.execute: roof_stop
+
+  - platform: gpio
+    id: di3
+    name: "Power Present"
+    pin:
+      number: GPIO6
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+    on_release:
+      then:
+        - if:
+            condition:
+              and:
+                - lambda: 'return ${close_on_power_loss} == 1;'
+                - switch.is_off: maintenance_mode
+                - binary_sensor.is_off: di2 # Evaluates true if the roof is partially or fully open
+            then:
+              - logger.log: "Power Present changed to Off. Auto-closing roof."
+              - script.execute:
+                  id: roof_request
+                  dir: 2
+                  manual: false
+
+  - platform: gpio
+    id: di4
+    name: "${input_4_name}"
+    pin:
+      number: GPIO7
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+
+  - platform: gpio
+    id: di5
+    name: "${input_5_name}"
+    pin:
+      number: GPIO8
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+
+  - platform: gpio
+    id: di6
+    name: "${input_6_name}"
+    pin:
+      number: GPIO9
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+
+  - platform: gpio
+    id: di7
+    name: "${input_7_name}"
+    pin:
+      number: GPIO10
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+
+  - platform: gpio
+    id: di8
+    name: "${input_8_name}"
+    pin:
+      number: GPIO11
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 10ms
+
+# buzzer
+output:
+  - platform: ledc
+    pin:
+      number: GPIO46
+      ignore_strapping_warning: true
+    id: buzzer
+
+rtttl:
+  output: buzzer
+  id: rtttl_buzzer
+  gain: 30%
+
+# RGB LED
+light:
+  - platform: esp32_rmt_led_strip
+    channel_colors: RGB
+    chipset: WS2812
+    pin: GPIO38
+    num_leds: 1
+    name: "RGB LED"
+    id: rgb_led
+
+cover:
+  - platform: template
+    name: "Roof"
+    id: roof_cover
+    assumed_state: true
+    device_class: garage # Options: awning, blind, garage, door, window
+    lambda: |-
+      if (id(di1).state) {
+        return 1.0; // 100% - Open
+      } else if (id(di2).state) {
+        return 0.0; // 0% - Closed
+      } else {
+        return 0.5; // 50% - Neither limit reached
+      }
+    # Manual control - only works in maintenance mode (enforced in roof_request)
+    open_action:
+      - script.execute:
+          id: roof_request
+          dir: 1
+          manual: true
+    close_action:
+      - script.execute:
+          id: roof_request
+          dir: 2
+          manual: true
+    stop_action:
+      - script.execute: roof_stop
+
+switch:
+  - platform: template
+    name: "Maintenance Mode"
+    id: maintenance_mode
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: "mdi:wrench-check"
+    # Changing mode does NOT alter a move already in progress; it only
+    # changes which NEW commands are accepted. (Any accepted command replaces
+    # the current move, since roof_motion uses mode: restart.)
+    on_turn_on:
+      - logger.log: "Maintenance mode ON - automatic operation ignored"
+    # Leaving maintenance: evaluate safety immediately (closes if unsafe).
+    on_turn_off:
+      - logger.log: "Maintenance mode OFF - manual operation ignored, evaluating safety"
+      - script.execute: enforce_safety
+
+  - platform: gpio
+    id: relay1_gpio
+    internal: true
+    restore_mode: ALWAYS_OFF
+    pin:
+      pca9554: TCA9554_hub
+      number: 0
+    # Last-resort guard: this relay can never stay on while Fully Open is active.
+    on_turn_on:
+      - if:
+          condition:
+            binary_sensor.is_on: di1
+          then:
+            - switch.turn_off: relay1_gpio
+            - logger.log:
+                level: WARN
+                format: "relay1_gpio refused: Fully Open limit active"
+
+  - platform: gpio
+    id: relay2_gpio
+    internal: true
+    restore_mode: ALWAYS_OFF
+    pin:
+      pca9554: TCA9554_hub
+      number: 1
+    # Last-resort guard: this relay can never stay on while Fully Closed is active.
+    on_turn_on:
+      - if:
+          condition:
+            binary_sensor.is_on: di2
+          then:
+            - switch.turn_off: relay2_gpio
+            - logger.log:
+                level: WARN
+                format: "relay2_gpio refused: Fully Closed limit active"
+
+  # Roof Open / Roof Close switches (HA, web UI, MQTT command topics).
+  # Manual control - only works in maintenance mode (enforced in roof_request).
+  # Turning either one off stops the roof.
+  - platform: template
+    name: "Roof Open"
+    id: relay1
+    lambda: |-
+      return id(relay1_gpio).state;
+    turn_on_action:
+      - script.execute:
+          id: roof_request
+          dir: 1
+          manual: true
+    turn_off_action:
+      - script.execute: roof_stop
+
+  - platform: template
+    name: "Roof Close"
+    id: relay2
+    lambda: |-
+      return id(relay2_gpio).state;
+    turn_on_action:
+      - script.execute:
+          id: roof_request
+          dir: 2
+          manual: true
+    turn_off_action:
+      - script.execute: roof_stop
+
+  - platform: gpio
+    name: "${relay_3_name}"
+    id: relay3
+    pin:
+      pca9554: TCA9554_hub
+      number: 2
+
+  - platform: gpio
+    name: "${relay_4_name}"
+    id: relay4
+    pin:
+      pca9554: TCA9554_hub
+      number: 3
+
+  - platform: gpio
+    name: "${relay_5_name}"
+    id: relay5
+    pin:
+      pca9554: TCA9554_hub
+      number: 4
+
+  - platform: gpio
+    name: "${relay_6_name}"
+    id: relay6
+    pin:
+      pca9554: TCA9554_hub
+      number: 5
+
+  - platform: gpio
+    name: "${relay_7_name}"
+    id: relay7
+    pin:
+      pca9554: TCA9554_hub
+      number: 6
+
+  - platform: gpio
+    name: "${relay_8_name}"
+    id: relay8
+    pin:
+      pca9554: TCA9554_hub
+      number: 7
+
+# Virtual buttons
+button:
+  - platform: restart
+    name: "Restart"
+    id: restart_button
+    entity_category: config
+
+  - platform: template
+    name: "Clear Roof Fault"
+    id: clear_roof_fault
+    icon: "mdi:alert-remove"
+    on_press:
+      then:
+        - lambda: |-
+            if (id(di1).state && id(di2).state) {
+              ESP_LOGW("roof", "Cannot clear fault: both limit switches still active");
+              id(roof_fault) = 3;
+            } else {
+              ESP_LOGI("roof", "Roof fault cleared (was %d)", id(roof_fault));
+              id(roof_fault) = 0;
+            }
+        - component.update: roof_fault_text
+
