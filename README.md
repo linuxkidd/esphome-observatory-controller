@@ -1,0 +1,339 @@
+# ESPHome Roll-Off Roof Observatory Controller
+
+This is ESPHome firmware for the **Waveshare ESP32-S3-ETH-8DI-8RO**, a board
+with an ESP32-S3, 8 digital inputs, 8 relays and W5500 Ethernet. It controls
+the roof motor of a roll-off-roof astronomy observatory.
+
+Features:
+
+- The roof is opened and closed with two interlocked motor relays.
+- Limit switches always cut motor power. They cannot be overridden, even in
+  maintenance mode.
+- **Maintenance mode** separates manual operation from automatic operation.
+- The roof closes automatically when conditions become unsafe, or when the
+  safety data stops arriving.
+- Each move has a maximum travel time. If it runs out, the motor stops and a
+  persistent fault is recorded.
+- The roof can optionally close automatically on mains power loss.
+- The controller can be used from Home Assistant (native API), MQTT and a
+  built-in web UI.
+- Six spare relays and five spare inputs are available for other equipment.
+
+---
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `obs1-control.yaml` | Configuration for one observatory. Copy it once per observatory and edit the settings at the top. |
+| `.esp32-obs-control.yaml` | Shared configuration with all the logic. Every observatory file includes it. The leading dot hides it from the ESPHome dashboard, so it doesn't show up as a device. |
+
+---
+
+## Hardware
+
+| Board I/O | Function |
+|---|---|
+| Relay 1 | Roof **open** motor |
+| Relay 2 | Roof **close** motor |
+| Relays 3–8 | General purpose (names set in config) |
+| DI 1 (GPIO4) | **Fully Open** limit switch |
+| DI 2 (GPIO5) | **Fully Closed** limit switch |
+| DI 3 (GPIO6) | **Power Present** sense (mains power monitoring) |
+| DI 4–8 (GPIO7–11) | General purpose inputs (names set in config) |
+| GPIO0 (BOOT button) | Restarts the controller |
+| GPIO46 | Buzzer (RTTTL) |
+| GPIO38 | WS2812 RGB status LED |
+| PCF85063 RTC (I²C) | Keeps the time without a network. Synced from Home Assistant. |
+| W5500 | Ethernet. Wi-Fi is not used. |
+
+The relays are driven through the board's TCA9554 I/O expander.
+
+> **Recommended:** add a hardware interlock as well. Wire each motor relay's
+> normally-closed contact in series with the opposite direction's coil or
+> contactor. The firmware never energizes both directions, but a wiring-level
+> interlock protects the motor against any firmware or relay fault.
+
+---
+
+## Adding it to ESPHome
+
+Requires **ESPHome 2025.5.0 or newer**.
+
+1. Copy `obs1-control.yaml` and `.esp32-obs-control.yaml` into your ESPHome
+   configuration directory. For the Home Assistant add-on, that is
+   `/config/esphome/`.
+2. Add these entries to `secrets.yaml` in the same directory:
+
+   ```yaml
+   encryption_key: "<32-byte base64 key>"   # API and OTA encryption
+   mqtt_broker: "192.168.1.10"
+   mqtt_user: "esphome"
+   mqtt_pass: "..."
+   ```
+
+   You can generate an encryption key on the
+   [ESPHome API docs page](https://esphome.io/components/api.html) or with
+   `openssl rand -base64 32`.
+3. Edit the settings at the top of `obs1-control.yaml` (see
+   [Configuration](#configuration)).
+4. **First flash over USB.** Connect the board's USB-C port and run:
+
+   ```sh
+   esphome run obs1-control.yaml
+   ```
+
+   After the first flash, updates can be installed over the network.
+5. In Home Assistant, the device is normally discovered automatically through
+   the ESPHome integration. If it isn't, add it manually with the hostname
+   `obs-<obsid>-controller.local` and the encryption key.
+
+### Multiple observatories
+
+Copy `obs1-control.yaml` to `obs2-control.yaml` and so on, and change `obsid`
+in each copy. Every observatory includes the same
+`.esp32-obs-control.yaml`, so a logic fix only has to be made once.
+
+---
+
+## Configuration
+
+All settings live in the `substitutions:` block at the top of the
+observatory file. Everything below the "Stop here, do not edit below" banner
+is derived from those settings.
+
+| Setting | Default | Description |
+|---|---|---|
+| `obsid` | `1` | Observatory number. It sets the device name `obs-<obsid>-controller`, which is also the hostname and the MQTT topic prefix, and the friendly name `Obs <obsid> Roof Control`. |
+| `close_on_power_loss` | `0` | `1` closes the roof automatically when Power Present (DI 3) goes off, and at boot if power is already missing. `0` turns this off. |
+| `roof_max_travel_time` | `90s` | Longest time the motor may run before reaching a limit switch. If it runs out, the motor stops and a fault is set. Use a value somewhat longer than a normal full open or close. |
+| `safety_timeout` | `"120"` | Seconds without a `safety/issafe` message before the controller treats conditions as **unsafe**. Set it several times longer than your safety publisher's interval. |
+| `input_4_name` … `input_8_name` | `"DI 4"` … | Display names for the spare inputs. |
+| `relay_3_name` … `relay_8_name` | `"Relay 3"` … | Display names for the spare relays. |
+
+### Fixed timings in the shared config
+
+| Value | Where | Purpose |
+|---|---|---|
+| 500 ms | `roof_motion` | Pause with both relays off before any move starts, so the motor stops and the relay contacts open |
+| 50 ms | DI 1, DI 2 | Debounce for the limit switches (10 ms for the other inputs) |
+| 15 s | `interval` | MQTT heartbeat, and repeated safety enforcement |
+| 5 s | `interval` | How often the stale-safety watchdog checks |
+| 2 s | `on_boot` | Wait for the inputs to settle before the power check at boot |
+
+---
+
+## Operation
+
+### Motion control
+
+Every request to move the roof goes through a single script,
+`roof_request(dir, manual)`. That script applies the rules below and then
+starts `roof_motion`. Whatever the source (MQTT, Home Assistant, the web UI,
+the safety logic or the power-loss logic), the same rules apply.
+
+`roof_motion` uses restart mode, so **the most recent command always wins.**
+
+1. Both motor relays switch off.
+2. After a 500 ms pause, the requested relay switches on, unless its target
+   limit is already active.
+3. The motor runs until the target limit switch activates or
+   `roof_max_travel_time` runs out.
+4. Both relays switch off. If time ran out, a fault is recorded.
+
+Any new command, including **stop**, cancels the current move immediately,
+even during the 500 ms pause. A request in the direction already moving is
+ignored, so repeated commands do not stutter the motor.
+
+### Limit switches (cannot be overridden)
+
+The limit switches are enforced in four places, in every mode:
+
+- An open request is refused while **Fully Open** is active, and a close
+  request while **Fully Closed** is active.
+- The limit is checked again just before the relay switches on.
+- When a limit switch activates, it switches its relay off directly, without
+  going through the motion logic.
+- If anything tries to switch a relay on while its limit is active, the
+  relay switches straight back off.
+
+### Maintenance mode
+
+**Maintenance Mode** decides which commands are accepted:
+
+| | Maintenance ON | Maintenance OFF |
+|---|---|---|
+| **Manual** commands: Roof cover, Roof Open/Close switches, `<device>/roof/command` | Accepted. Safety and faults are **ignored**. | Ignored |
+| **Automatic** commands: `roof/all/command`, safety close, power-loss close | Ignored | Accepted, subject to the safety and fault rules |
+| **Stop**, from any source | Always accepted | Always accepted |
+| **Limit switches** | Enforced | Enforced |
+
+When automatic commands are accepted:
+
+- **Open** requires a safe state and no fault.
+- **Close** is blocked only by a close-timeout fault or a both-limits fault.
+
+Turning maintenance mode on or off does **not** change a move that is already
+running. Only commands sent after the switch are affected. When maintenance
+mode is turned **off**, safety is checked immediately, and the roof closes if
+conditions are unsafe.
+
+Maintenance mode keeps its setting through a reboot.
+
+### Safety
+
+The controller subscribes to `safety/issafe` and expects a JSON payload:
+
+```json
+{"issafe": 1}
+```
+
+- `issafe` equal to `1` means **safe**. Anything else, including a missing
+  key, means **unsafe**.
+- If conditions are unsafe, maintenance mode is off and the roof is not fully
+  closed, the roof closes. This check runs on every safety message and again
+  every 15 s. A roof that was stopped part-way therefore closes again, and a
+  publisher that only sends on change is still handled.
+- **Stale data:** if no safety message arrives for `safety_timeout` seconds,
+  conditions are treated as unsafe.
+- **At boot**, conditions are assumed **safe**, so a reboot does not move an
+  open roof. If no safety data arrives within `safety_timeout` after boot,
+  the stale-data rule marks conditions unsafe and the roof closes.
+
+### Faults
+
+| Code | "Roof Fault" text | Cause | Blocks (outside maintenance mode) |
+|---|---|---|---|
+| 0 | `None` | — | — |
+| 1 | `Open timeout` | Fully Open was not reached within `roof_max_travel_time` | Automatic open |
+| 2 | `Close timeout` | Fully Closed was not reached within `roof_max_travel_time` | Automatic open and close |
+| 3 | `Both limits active` | Fully Open and Fully Closed were active at the same time (sensor or wiring fault) | Automatic open and close |
+
+A fault **survives reboots**. Clear it with the **Clear Roof Fault** button.
+A both-limits fault stays set while both limits remain active.
+
+Maintenance mode ignores faults, but the limit switches still apply. With a
+both-limits fault, neither direction can move until the switch problem is
+fixed.
+
+### Power loss
+
+When `close_on_power_loss: 1` is set, the roof closes automatically if
+Power Present (DI 3) goes off, or if power is already missing about 2 s after
+boot. Maintenance mode suppresses this, as it does every automatic action.
+
+### Relays 3–8
+
+These are plain on/off relays. They always start **off** after a reboot, and
+external automation is expected to set them again.
+
+---
+
+## Home Assistant entities
+
+The friendly name (`Obs <obsid> Roof Control`) is added in front of each
+entity name.
+
+| Entity | Type | Notes |
+|---|---|---|
+| Roof | cover (garage) | Open, Closed, Opening, Closing, or 50 % when between the limits. Controls work only in maintenance mode. The position slider does nothing. |
+| Roof Open / Roof Close | switch | Manual control, maintenance mode only. Turning either one off stops the roof. |
+| Maintenance Mode | switch | See [Maintenance mode](#maintenance-mode) |
+| Relay 3–8 | switch | Names from config |
+| Fully Open / Fully Closed / Power Present | binary sensor | DI 1–3 |
+| DI 4–8 | binary sensor | Names from config |
+| Roof Fault | text sensor | See [Faults](#faults) |
+| Clear Roof Fault | button | |
+| Restart | button | |
+| RGB LED | light | |
+| Status | binary sensor | Connection status |
+| IP Address / DNS Address / MAC Address | text sensor | Diagnostic |
+| Boot Button | binary sensor | Disabled by default |
+
+API action: `esphome.obs_<obsid>_controller_rtttl_play` with `song_str`
+plays an RTTTL tune on the buzzer. Home Assistant names the action after the
+device, with hyphens turned into underscores.
+
+The web UI runs at `http://obs-<obsid>-controller.local/` and shows the same
+entities. Neither the web UI nor MQTT requires authentication. Both are
+meant for a trusted local network only.
+
+---
+
+## MQTT topics
+
+Topics below use `<device>` = `obs-<obsid>-controller`, for example
+`obs-1-controller`. MQTT discovery is **disabled**, because Home Assistant
+uses the native API.
+
+### Control
+
+| Topic | Payload | Type | Notes |
+|---|---|---|---|
+| `roof/all/command` | `open` / `close` / `stop` | Automatic | Shared by all observatories. Ignored in maintenance mode (except `stop`). Open requires a safe state and no fault. |
+| `<device>/roof/command` | `open` / `close` / `stop` | Manual | Accepted only in maintenance mode (except `stop`). |
+| `safety/issafe` | `{"issafe": 1}` or `{"issafe": 0}` | Safety input | See [Safety](#safety) |
+| `<device>/cover/roof/command` | `OPEN` / `CLOSE` / `STOP` | Manual | ESPHome's built-in cover command. Same rules as `<device>/roof/command`. |
+| `<device>/switch/<name>/command` | `ON` / `OFF` | — | Built-in switch commands, e.g. `relay_3`, `maintenance_mode`. `roof_open` and `roof_close` are manual commands. |
+| `<device>/button/clear_roof_fault/command` | `PRESS` | — | Clears the roof fault |
+| `<device>/button/restart/command` | `PRESS` | — | Restarts the controller |
+
+Payloads on the custom topics (`roof/all/command`, `<device>/roof/command`)
+are **lowercase** and case-sensitive.
+
+### Status and availability
+
+| Topic | Payload | Retained |
+|---|---|---|
+| `<device>/status` | `online`: on connect, then every **15 s** (heartbeat) | yes |
+| | `offline`: clean shutdown or reboot | yes |
+| | `died`: Last Will, sent by the broker when the connection is lost without a clean shutdown | yes |
+
+The heartbeat is retained, so a client that has just subscribed sees the
+last value. To detect a controller that has hung without disconnecting,
+also check how long it has been since the last `online`.
+
+### State
+
+ESPHome publishes each entity's state when it changes, on
+`<device>/<component>/<name>/state`. `<name>` is the entity name in
+lowercase with spaces replaced by underscores.
+
+| Topic | Payload |
+|---|---|
+| `<device>/cover/roof/state` | `open` / `closed` / `opening` / `closing` |
+| `<device>/cover/roof/position/state` | `0`–`100` (0 = closed, 50 = between limits, 100 = open) |
+| `<device>/binary_sensor/fully_open/state` | `ON` / `OFF` |
+| `<device>/binary_sensor/fully_closed/state` | `ON` / `OFF` |
+| `<device>/binary_sensor/power_present/state` | `ON` / `OFF` |
+| `<device>/binary_sensor/di_4/state` … `di_8` | `ON` / `OFF` (topic follows the configured name) |
+| `<device>/switch/maintenance_mode/state` | `ON` / `OFF` |
+| `<device>/switch/roof_open/state` | `ON` / `OFF` (open relay energized) |
+| `<device>/switch/roof_close/state` | `ON` / `OFF` (close relay energized) |
+| `<device>/switch/relay_3/state` … `relay_8` | `ON` / `OFF` (topic follows the configured name) |
+| `<device>/text_sensor/roof_fault/state` | `None` / `Open timeout` / `Close timeout` / `Both limits active` |
+| `<device>/text_sensor/ip_address/state` etc. | Network information |
+
+The spare inputs and relays take their topic from the configured name. For
+example, `relay_3_name: "Mount Power"` gives
+`<device>/switch/mount_power/state` and `…/command`. To see every topic the
+device actually uses:
+
+```sh
+mosquitto_sub -h <broker> -u <user> -P <pass> -t 'obs-1-controller/#' -v
+```
+
+---
+
+## Logs
+
+The motion and safety logic logs under the `roof` and `safety` tags. Watch
+the logs with:
+
+```sh
+esphome logs obs1-control.yaml
+```
+
+The web UI also shows them. Messages explain every refused command, for
+example *"Open blocked: conditions not safe"* or
+*"Close (manual) ignored: maintenance mode is off"*.
