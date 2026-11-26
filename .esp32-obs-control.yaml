@@ -12,10 +12,11 @@ esphome:
 # -> 16 MB flash
 # -> 8 MB psram
 esp32:
-  board: esp32s3box #esp32-s3-devkitc-1
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
   flash_size: 16MB
   framework:
-    type: arduino
+    type: esp-idf
 
 psram:
   mode: octal
@@ -608,7 +609,7 @@ rtttl:
 # RGB LED
 light:
   - platform: esp32_rmt_led_strip
-    channel_colors: RGB
+    rgb_order: RGB # if colors look swapped (red/green), try GRB
     chipset: WS2812
     pin: GPIO38
     num_leds: 1
