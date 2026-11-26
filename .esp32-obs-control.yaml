@@ -145,15 +145,7 @@ pca9554:
   - id: 'TCA9554_hub'
     address: 0x20
 
-# RS485 / Modbus
-uart:
-  - id: modbus_uart
-    tx_pin: GPIO17
-    rx_pin: GPIO18
-    baud_rate: 38400
-    stop_bits: 1 #default to 8E1
-    data_bits: 8 #default to 8E1
-    parity: EVEN #default to 8E1
+# RS485 port (GPIO17 TX / GPIO18 RX) is available but not configured.
 
 # see: https://esphome.io/components/time/
 time:
