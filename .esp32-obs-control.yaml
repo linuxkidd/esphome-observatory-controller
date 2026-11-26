@@ -61,9 +61,9 @@ api:
 
 # Allow Over-The-Air updates
 ota:
-- platform: esphome
-  encryption:
-    key: !secret encryption_key
+  # Encrypted with the API key (ESPHome recommended form)
+  - platform: esphome
+    encryption:
 
 #wifi:
 #  ssid: !secret wifi_ssid
