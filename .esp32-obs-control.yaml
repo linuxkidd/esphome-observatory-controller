@@ -5,8 +5,29 @@ esphome:
   comment: "${device_comment}"
   name_add_mac_suffix: false
   on_boot:
-    then:
-      - pcf85063.read_time
+    - priority: 600
+      then:
+        - pcf85063.read_time
+    # Power-loss check at boot: the Power Present on_release trigger only
+    # fires on a change, so if the controller boots with power already
+    # absent, close here instead (same close_on_power_loss setting).
+    - priority: -100
+      then:
+        # Let the inputs publish their initial (debounced) states first
+        - delay: 2s
+        - if:
+            condition:
+              and:
+                - lambda: 'return ${close_on_power_loss} == 1;'
+                - lambda: 'return id(di3).has_state() && !id(di3).state;'
+                - switch.is_off: maintenance_mode
+                - binary_sensor.is_off: di2
+            then:
+              - logger.log: "Power not present at boot. Auto-closing roof."
+              - script.execute:
+                  id: roof_request
+                  dir: 2
+                  manual: false
 
 # Waveshare ESP32-S3-ETH-8DI-8RO uses ESP32-S3-WROOM-1U-N16R8
 # -> 16 MB flash
