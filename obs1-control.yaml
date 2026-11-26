@@ -42,7 +42,7 @@ substitutions:
 ##
 #################################
 
-  device_name: "obs_${obsid}_controller"
+  device_name: "obs-${obsid}-controller"
   device_comment: "Obs ${obsid} Roof Control"
   device_friendly: "Obs ${obsid}"
 
