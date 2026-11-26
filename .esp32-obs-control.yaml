@@ -286,6 +286,15 @@ interval:
                 id(global_is_safe) = 0;
             - script.execute: enforce_safety
 
+  # Periodic safety enforcement: while unsafe (and not in maintenance mode),
+  # keep re-requesting a close. Covers the cases where the first close did
+  # not complete, e.g. it was stopped by a "stop" command, or the safety
+  # publisher only sends on change. A close already in progress is not
+  # interrupted (roof_request ignores a repeat of the current direction).
+  - interval: 15s
+    then:
+      - script.execute: enforce_safety
+
 script:
   - id: enforce_safety
     then:
