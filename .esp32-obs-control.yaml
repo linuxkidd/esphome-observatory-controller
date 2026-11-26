@@ -475,7 +475,7 @@ binary_sensor:
       mode: INPUT_PULLUP
       inverted: true
     filters:
-      - delayed_on_off: 10ms
+      - delayed_on_off: 50ms # limit switch debounce
     on_press:
       then:
         # Limit cuts the relay directly, independent of the motion script
@@ -503,7 +503,7 @@ binary_sensor:
       mode: INPUT_PULLUP
       inverted: true
     filters:
-      - delayed_on_off: 10ms
+      - delayed_on_off: 50ms # limit switch debounce
     on_press:
       then:
         # Limit cuts the relay directly, independent of the motion script
