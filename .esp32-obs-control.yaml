@@ -625,8 +625,15 @@ cover:
   - platform: template
     name: "Roof"
     id: roof_cover
-    assumed_state: true
+    # Real limit switches -> not assumed. HA disables Open when fully open
+    # and Close when fully closed.
+    assumed_state: false
+    # Report position so a mid-travel roof shows as 50% open in HA.
+    # (No position_action: set-position commands from HA are ignored.)
+    has_position: true
     device_class: garage # Options: awning, blind, garage, door, window
+    # Position from the limit switches. Opening / Closing / Idle is published
+    # by the motor relays (relay1_gpio / relay2_gpio on_turn_on / on_turn_off).
     lambda: |-
       if (id(di1).state) {
         return 1.0; // 100% - Open
@@ -673,8 +680,13 @@ switch:
     pin:
       pca9554: TCA9554_hub
       number: 0
-    # Last-resort guard: this relay can never stay on while Fully Open is active.
     on_turn_on:
+      # Cover reports Opening. Published first so that, if the guard
+      # below cuts the relay, its on_turn_off publishes IDLE afterwards.
+      - cover.template.publish:
+          id: roof_cover
+          current_operation: OPENING
+      # Last-resort guard: this relay can never stay on while Fully Open is active.
       - if:
           condition:
             binary_sensor.is_on: di1
@@ -683,6 +695,10 @@ switch:
             - logger.log:
                 level: WARN
                 format: "relay1_gpio refused: Fully Open limit active"
+    on_turn_off:
+      - cover.template.publish:
+          id: roof_cover
+          current_operation: IDLE
 
   - platform: gpio
     id: relay2_gpio
@@ -691,8 +707,13 @@ switch:
     pin:
       pca9554: TCA9554_hub
       number: 1
-    # Last-resort guard: this relay can never stay on while Fully Closed is active.
     on_turn_on:
+      # Cover reports Closing. Published first so that, if the guard
+      # below cuts the relay, its on_turn_off publishes IDLE afterwards.
+      - cover.template.publish:
+          id: roof_cover
+          current_operation: CLOSING
+      # Last-resort guard: this relay can never stay on while Fully Closed is active.
       - if:
           condition:
             binary_sensor.is_on: di2
@@ -701,6 +722,10 @@ switch:
             - logger.log:
                 level: WARN
                 format: "relay2_gpio refused: Fully Closed limit active"
+    on_turn_off:
+      - cover.template.publish:
+          id: roof_cover
+          current_operation: IDLE
 
   # Roof Open / Roof Close switches (HA, web UI, MQTT command topics).
   # Manual control - only works in maintenance mode (enforced in roof_request).
