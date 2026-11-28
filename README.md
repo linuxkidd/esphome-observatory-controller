@@ -243,12 +243,43 @@ entity name.
 | Fully Open / Fully Closed / Power Present | binary sensor | DI 1–3 |
 | DI 4–8 | binary sensor | Names from config |
 | Roof Fault | text sensor | See [Faults](#faults) |
+| Safety | binary sensor (safety) | Effective safety state used by the roof logic, including the stale-data rule. Shows **Unsafe** (on) or **Safe** (off). |
+| Last Safety Message | text sensor (timestamp) | UTC time the last `safety/issafe` message arrived. Unknown until the first message after boot, and only recorded once the clock is valid (Home Assistant time or the RTC). |
 | Clear Roof Fault | button | |
 | Restart | button | |
 | RGB LED | light | |
 | Status | binary sensor | Connection status |
 | IP Address / DNS Address / MAC Address | text sensor | Diagnostic |
 | Boot Button | binary sensor | Disabled by default |
+
+### Safety sensor with attributes
+
+ESPHome's native API cannot attach custom attributes to an entity, so the
+controller exposes **Safety** and **Last Safety Message** as two entities.
+To get one sensor with the reception time as attributes, add a template
+sensor to Home Assistant's `configuration.yaml` (entity IDs shown for
+`obsid: 1`; check yours under *Settings → Devices*):
+
+```yaml
+template:
+  - sensor:
+      - name: "Obs 1 Global Safety"
+        unique_id: obs_1_global_safety
+        icon: >-
+          {{ 'mdi:shield-check' if is_state('binary_sensor.obs_1_roof_control_safety', 'off')
+             else 'mdi:shield-alert' }}
+        state: >-
+          {% set s = states('binary_sensor.obs_1_roof_control_safety') %}
+          {{ {'off': 'Safe', 'on': 'Unsafe'}.get(s, 'Unknown') }}
+        attributes:
+          last_received: "{{ states('sensor.obs_1_roof_control_last_safety_message') }}"
+          seconds_since_last: >-
+            {% set t = states('sensor.obs_1_roof_control_last_safety_message') | as_datetime %}
+            {{ (now() - t).total_seconds() | int if t else none }}
+```
+
+`seconds_since_last` is recalculated at least once a minute (templates
+using `now()` refresh every minute) and whenever either entity changes.
 
 API action: `esphome.obs_<obsid>_controller_rtttl_play` with `song_str`
 plays an RTTTL tune on the buzzer. Home Assistant names the action after the
@@ -312,6 +343,8 @@ lowercase with spaces replaced by underscores.
 | `<device>/switch/roof_close/state` | `ON` / `OFF` (close relay energized) |
 | `<device>/switch/relay_3/state` … `relay_8` | `ON` / `OFF` (topic follows the configured name) |
 | `<device>/text_sensor/roof_fault/state` | `None` / `Open timeout` / `Close timeout` / `Both limits active` |
+| `<device>/binary_sensor/safety/state` | `ON` (unsafe) / `OFF` (safe) |
+| `<device>/text_sensor/last_safety_message/state` | UTC time of the last safety message, e.g. `2026-11-28T18:52:00Z` |
 | `<device>/text_sensor/ip_address/state` etc. | Network information |
 
 The spare inputs and relays take their topic from the configured name. For

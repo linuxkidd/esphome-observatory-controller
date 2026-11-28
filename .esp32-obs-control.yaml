@@ -150,6 +150,17 @@ text_sensor:
         default: return {"Unknown"};
       }
 
+  # Wall-clock time (UTC, ISO 8601) of the last safety/issafe message.
+  # A text sensor rather than a numeric one: a float state cannot hold a Unix
+  # epoch to the second. Published from the safety/issafe handler; stays
+  # unknown until the first message after boot.
+  - platform: template
+    name: "Last Safety Message"
+    id: last_safety_message
+    device_class: timestamp
+    icon: "mdi:clock-check-outline"
+    update_interval: never
+
 # Enable Web server
 web_server:
   port: 80
@@ -210,6 +221,11 @@ mqtt:
             int safe_val = x["issafe"] | 0;
             id(global_is_safe) = (safe_val == 1) ? 1 : 0;
             id(last_safety_ms) = millis();
+            // Record the reception time (needs a valid clock: HA time or RTC)
+            auto now = id(homeassistant_time).utcnow();
+            if (now.is_valid()) {
+              id(last_safety_message).publish_state(now.strftime("%Y-%m-%dT%H:%M:%SZ"));
+            }
             id(enforce_safety).execute();
 
   # All motion requests go through roof_request (see script section), which
@@ -461,6 +477,14 @@ binary_sensor:
   - platform: status
     name: "Status"
 
+  # Effective global safety state, as used by the roof logic (includes the
+  # stale-safety watchdog). device_class safety: ON = Unsafe, OFF = Safe.
+  - platform: template
+    name: "Safety"
+    id: safety_state
+    device_class: safety
+    lambda: 'return id(global_is_safe) == 0;'
+
   - platform: gpio
     name: "Boot Button"
     pin:
@@ -622,7 +646,7 @@ rtttl:
 # RGB LED
 light:
   - platform: esp32_rmt_led_strip
-    rgb_order: RGB # if colors look swapped (red/green), try GRB
+    channel_colors: RGB # if colors look swapped (red/green), try GRB
     chipset: WS2812
     pin: GPIO38
     num_leds: 1
