@@ -15,6 +15,8 @@ esphome:
       then:
         # Let the inputs publish their initial (debounced) states first
         - delay: 2s
+        # A persisted both-limits fault clears if the conflict is gone
+        - script.execute: clear_limits_fault
         - if:
             condition:
               and:
@@ -97,7 +99,9 @@ globals:
     initial_value: '0'
 
   # Roof fault: 0 = none, 1 = open timeout, 2 = close timeout, 3 = both limits active
-  # Persisted across reboots; must be cleared with the "Clear Roof Fault" button.
+  # Persisted across reboots. Faults 1/2 must be cleared with the "Clear Roof
+  # Fault" button; fault 3 also clears itself once both limits are no longer
+  # active together (checked on limit release and at boot).
   - id: roof_fault
     type: int
     restore_value: true
@@ -473,6 +477,20 @@ script:
       - lambda: 'id(roof_target) = 0;'
       - logger.log: "Roof stopped"
 
+  # Auto-clears a both-limits fault (3) once the two limit switches are no
+  # longer active together. Timeout faults (1, 2) are left alone.
+  - id: clear_limits_fault
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(roof_fault) == 3 && id(di1).has_state() && id(di2).has_state()
+                     && !(id(di1).state && id(di2).state);
+          then:
+            - lambda: 'id(roof_fault) = 0;'
+            - logger.log: "Limit switch conflict cleared. Roof fault cleared."
+            - component.update: roof_fault_text
+
 binary_sensor:
   - platform: status
     name: "Status"
@@ -527,6 +545,9 @@ binary_sensor:
                   level: ERROR
                   format: "Both limit switches active! Stopping roof, fault set."
               - script.execute: roof_stop
+    on_release:
+      then:
+        - script.execute: clear_limits_fault
   - platform: gpio
     id: di2
     name: "Fully Closed"
@@ -555,6 +576,9 @@ binary_sensor:
                   level: ERROR
                   format: "Both limit switches active! Stopping roof, fault set."
               - script.execute: roof_stop
+    on_release:
+      then:
+        - script.execute: clear_limits_fault
 
   - platform: gpio
     id: di3

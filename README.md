@@ -210,7 +210,8 @@ The controller subscribes to `safety/issafe` and expects a JSON payload:
 | 3 | `Both limits active` | Fully Open and Fully Closed were active at the same time (sensor or wiring fault) | Automatic open and close |
 
 A fault **survives reboots**. Clear it with the **Clear Roof Fault** button.
-A both-limits fault stays set while both limits remain active.
+A both-limits fault stays set while both limits remain active, and clears
+itself as soon as either limit switch releases (also checked at boot).
 
 Maintenance mode ignores faults, but the limit switches still apply. With a
 both-limits fault, neither direction can move until the switch problem is
