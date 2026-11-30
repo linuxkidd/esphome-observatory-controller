@@ -357,17 +357,17 @@ retained snapshot of all inputs, relays and the roof cover on
 
 ```json
 {
-  "inputs": {
-    "di1": {"name": "Fully Open", "state": false},
-    "di2": {"name": "Fully Closed", "state": true},
-    "di3": {"name": "Power Present", "state": true},
-    "di4": {"name": "DI 4", "state": false}
-  },
-  "relays": {
-    "relay1": {"name": "Roof Open", "state": false},
-    "relay2": {"name": "Roof Close", "state": false},
-    "relay3": {"name": "Relay 3", "state": false}
-  },
+  "inputs": [
+    {"name": "Fully Open", "state": false},
+    {"name": "Fully Closed", "state": true},
+    {"name": "Power Present", "state": true},
+    {"name": "DI 4", "state": false}
+  ],
+  "relays": [
+    {"name": "Roof Open", "state": false},
+    {"name": "Roof Close", "state": false},
+    {"name": "Relay 3", "state": false}
+  ],
   "cover": {"state": "closed", "position": 0, "operation": "idle"},
   "maintenance_mode": false,
   "safe": true,
@@ -375,10 +375,11 @@ retained snapshot of all inputs, relays and the roof cover on
 }
 ```
 
-(`di5`–`di8` and `relay4`–`relay8` are left out above for brevity.) Keys are
-fixed; `name` follows the configured substitution. `relay1`/`relay2` are the
-actual open/close motor relays. `cover.state` is `open` / `closed` /
-`partial`, `cover.position` is `0`–`100`, `cover.operation` is `idle` /
+(DI 5–8 and relays 4–8 are left out above for brevity.) `inputs` and
+`relays` are arrays indexed from 0, so `inputs[0]` is DI 1 and `relays[0]` is
+relay 1; both always have 8 entries. `name` follows the configured
+substitution. `relays[0]`/`relays[1]` are the actual open/close motor
+relays. `cover.state` is `open` / `closed` / `partial`, `cover.position` is `0`–`100`, `cover.operation` is `idle` /
 `opening` / `closing`. `roof_fault` uses the codes 0 = none, 1 = open
 timeout, 2 = close timeout, 3 = both limits active.
 
