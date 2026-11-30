@@ -104,7 +104,7 @@ is derived from those settings.
 
 | Setting | Default | Description |
 |---|---|---|
-| `obsid` | `1` | Observatory number. It sets the device name `obs-<obsid>-controller`, which is also the hostname and the MQTT topic prefix, and the friendly name `Obs <obsid> Roof Control`. |
+| `obsid` | `1` | Observatory number. It sets the device name and hostname `obs-<obsid>-controller`, the MQTT topic prefix `observatory/obs<obsid>`, and the friendly name `Obs <obsid> Roof Control`. |
 | `close_on_power_loss` | `0` | `1` closes the roof automatically when Power Present (DI 3) goes off, and at boot if power is already missing. `0` turns this off. |
 | `roof_max_travel_time` | `90s` | Longest time the motor may run before reaching a limit switch. If it runs out, the motor stops and a fault is set. Use a value somewhat longer than a normal full open or close. |
 | `safety_timeout` | `"120"` | Seconds without a `safety/issafe` message before the controller treats conditions as **unsafe**. Set it several times longer than your safety publisher's interval. |
@@ -163,7 +163,7 @@ The limit switches are enforced in four places, in every mode:
 
 | | Maintenance ON | Maintenance OFF |
 |---|---|---|
-| **Manual** commands: Roof cover, Roof Open/Close switches, `<device>/roof/command` | Accepted. Safety and faults are **ignored**. | Ignored |
+| **Manual** commands: Roof cover, Roof Open/Close switches, `<prefix>/roof/command` | Accepted. Safety and faults are **ignored**. | Ignored |
 | **Automatic** commands: `roof/all/command`, safety close, power-loss close | Ignored | Accepted, subject to the safety and fault rules |
 | **Stop**, from any source | Always accepted | Always accepted |
 | **Limit switches** | Enforced | Enforced |
@@ -294,8 +294,8 @@ meant for a trusted local network only.
 
 ## MQTT topics
 
-Topics below use `<device>` = `obs-<obsid>-controller`, for example
-`obs-1-controller`. MQTT discovery is **disabled**, because Home Assistant
+Topics below use `<prefix>` = `observatory/obs<obsid>`, for example
+`observatory/obs1`. MQTT discovery is **disabled**, because Home Assistant
 uses the native API.
 
 ### Control
@@ -303,21 +303,21 @@ uses the native API.
 | Topic | Payload | Type | Notes |
 |---|---|---|---|
 | `roof/all/command` | `open` / `close` / `stop` | Automatic | Shared by all observatories. Ignored in maintenance mode (except `stop`). Open requires a safe state and no fault. |
-| `<device>/roof/command` | `open` / `close` / `stop` | Manual | Accepted only in maintenance mode (except `stop`). |
+| `<prefix>/roof/command` | `open` / `close` / `stop` | Manual | Accepted only in maintenance mode (except `stop`). |
 | `safety/issafe` | `{"issafe": 1}` or `{"issafe": 0}` | Safety input | See [Safety](#safety) |
-| `<device>/cover/roof/command` | `OPEN` / `CLOSE` / `STOP` | Manual | ESPHome's built-in cover command. Same rules as `<device>/roof/command`. |
-| `<device>/switch/<name>/command` | `ON` / `OFF` | — | Built-in switch commands, e.g. `relay_3`, `maintenance_mode`. `roof_open` and `roof_close` are manual commands. |
-| `<device>/button/clear_roof_fault/command` | `PRESS` | — | Clears the roof fault |
-| `<device>/button/restart/command` | `PRESS` | — | Restarts the controller |
+| `<prefix>/cover/roof/command` | `OPEN` / `CLOSE` / `STOP` | Manual | ESPHome's built-in cover command. Same rules as `<prefix>/roof/command`. |
+| `<prefix>/switch/<name>/command` | `ON` / `OFF` | — | Built-in switch commands, e.g. `relay_3`, `maintenance_mode`. `roof_open` and `roof_close` are manual commands. |
+| `<prefix>/button/clear_roof_fault/command` | `PRESS` | — | Clears the roof fault |
+| `<prefix>/button/restart/command` | `PRESS` | — | Restarts the controller |
 
-Payloads on the custom topics (`roof/all/command`, `<device>/roof/command`)
+Payloads on the custom topics (`roof/all/command`, `<prefix>/roof/command`)
 are **lowercase** and case-sensitive.
 
 ### Status and availability
 
 | Topic | Payload | Retained |
 |---|---|---|
-| `<device>/status` | `online`: on connect, then every **15 s** (heartbeat) | yes |
+| `<prefix>/status` | `online`: on connect, then every **15 s** (heartbeat) | yes |
 | | `offline`: clean shutdown or reboot | yes |
 | | `died`: Last Will, sent by the broker when the connection is lost without a clean shutdown | yes |
 
@@ -328,33 +328,33 @@ also check how long it has been since the last `online`.
 ### State
 
 ESPHome publishes each entity's state when it changes, on
-`<device>/<component>/<name>/state`. `<name>` is the entity name in
+`<prefix>/<component>/<name>/state`. `<name>` is the entity name in
 lowercase with spaces replaced by underscores.
 
 | Topic | Payload |
 |---|---|
-| `<device>/cover/roof/state` | `open` / `closed` / `opening` / `closing` |
-| `<device>/cover/roof/position/state` | `0`–`100` (0 = closed, 50 = between limits, 100 = open) |
-| `<device>/binary_sensor/fully_open/state` | `ON` / `OFF` |
-| `<device>/binary_sensor/fully_closed/state` | `ON` / `OFF` |
-| `<device>/binary_sensor/power_present/state` | `ON` / `OFF` |
-| `<device>/binary_sensor/di_4/state` … `di_8` | `ON` / `OFF` (topic follows the configured name) |
-| `<device>/switch/maintenance_mode/state` | `ON` / `OFF` |
-| `<device>/switch/roof_open/state` | `ON` / `OFF` (open relay energized) |
-| `<device>/switch/roof_close/state` | `ON` / `OFF` (close relay energized) |
-| `<device>/switch/relay_3/state` … `relay_8` | `ON` / `OFF` (topic follows the configured name) |
-| `<device>/text_sensor/roof_fault/state` | `None` / `Open timeout` / `Close timeout` / `Both limits active` |
-| `<device>/binary_sensor/safety/state` | `ON` (unsafe) / `OFF` (safe) |
-| `<device>/text_sensor/last_safety_message/state` | UTC time of the last safety message, e.g. `2026-11-28T18:52:00Z` |
-| `<device>/text_sensor/ip_address/state` etc. | Network information |
+| `<prefix>/cover/roof/state` | `open` / `closed` / `opening` / `closing` |
+| `<prefix>/cover/roof/position/state` | `0`–`100` (0 = closed, 50 = between limits, 100 = open) |
+| `<prefix>/binary_sensor/fully_open/state` | `ON` / `OFF` |
+| `<prefix>/binary_sensor/fully_closed/state` | `ON` / `OFF` |
+| `<prefix>/binary_sensor/power_present/state` | `ON` / `OFF` |
+| `<prefix>/binary_sensor/di_4/state` … `di_8` | `ON` / `OFF` (topic follows the configured name) |
+| `<prefix>/switch/maintenance_mode/state` | `ON` / `OFF` |
+| `<prefix>/switch/roof_open/state` | `ON` / `OFF` (open relay energized) |
+| `<prefix>/switch/roof_close/state` | `ON` / `OFF` (close relay energized) |
+| `<prefix>/switch/relay_3/state` … `relay_8` | `ON` / `OFF` (topic follows the configured name) |
+| `<prefix>/text_sensor/roof_fault/state` | `None` / `Open timeout` / `Close timeout` / `Both limits active` |
+| `<prefix>/binary_sensor/safety/state` | `ON` (unsafe) / `OFF` (safe) |
+| `<prefix>/text_sensor/last_safety_message/state` | UTC time of the last safety message, e.g. `2026-11-28T18:52:00Z` |
+| `<prefix>/text_sensor/ip_address/state` etc. | Network information |
 
 The spare inputs and relays take their topic from the configured name. For
 example, `relay_3_name: "Mount Power"` gives
-`<device>/switch/mount_power/state` and `…/command`. To see every topic the
+`<prefix>/switch/mount_power/state` and `…/command`. To see every topic the
 device actually uses:
 
 ```sh
-mosquitto_sub -h <broker> -u <user> -P <pass> -t 'obs-1-controller/#' -v
+mosquitto_sub -h <broker> -u <user> -P <pass> -t 'observatory/obs1/#' -v
 ```
 
 ---

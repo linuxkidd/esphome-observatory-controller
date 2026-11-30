@@ -43,6 +43,7 @@ substitutions:
 #################################
 
   device_name: "obs-${obsid}-controller"
+  mqtt_prefix: "observatory/obs${obsid}"
   device_comment: "Obs ${obsid} Roof Control"
   device_friendly: "Obs ${obsid}"
 

@@ -200,21 +200,22 @@ mqtt:
   password: !secret mqtt_pass
   # Home Assistant uses the native API; don't create duplicate MQTT entities.
   discovery: false
+  topic_prefix: "${mqtt_prefix}"
 
-  # Availability / heartbeat topic: ${device_name}/status
+  # Availability / heartbeat topic: ${mqtt_prefix}/status
   #   online  - on connect, and re-published every 15s as a heartbeat
   #   offline - clean shutdown / reboot
   #   died    - broker-sent Last Will (connection lost without a clean shutdown)
   birth_message:
-    topic: "${device_name}/status"
+    topic: "${mqtt_prefix}/status"
     payload: online
     retain: true
   will_message:
-    topic: "${device_name}/status"
+    topic: "${mqtt_prefix}/status"
     payload: died
     retain: true
   shutdown_message:
-    topic: "${device_name}/status"
+    topic: "${mqtt_prefix}/status"
     payload: offline
     retain: true
 
@@ -262,7 +263,7 @@ mqtt:
               - script.execute: roof_stop
 
     # MANUAL operation (direct per-device control) - requires maintenance mode
-    - topic: "${device_name}/roof/command"
+    - topic: "${mqtt_prefix}/roof/command"
       then:
         - if:
             condition:
@@ -295,7 +296,7 @@ interval:
             mqtt.connected:
           then:
             - mqtt.publish:
-                topic: "${device_name}/status"
+                topic: "${mqtt_prefix}/status"
                 payload: online
                 retain: true
 
@@ -345,7 +346,7 @@ script:
   # Every motion path goes through roof_request(dir, manual) -> roof_motion.
   #   dir:    1 = open, 2 = close
   #   manual: true  = direct operator control (cover, Roof Open/Close
-  #                   switches, ${device_name}/roof/command)
+  #                   switches, ${mqtt_prefix}/roof/command)
   #           false = automatic (roof/all/command, safety close, power loss)
   #
   # Rules:
