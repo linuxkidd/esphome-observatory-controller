@@ -23,6 +23,10 @@ substitutions:
   # the controller treats conditions as UNSAFE.
   safety_timeout: "120"
 
+  # How often the combined JSON status (all inputs, relays and the roof
+  # cover) is published to <mqtt_prefix>/status_json.
+  status_json_interval: 15s
+
 #################################
 ##
 ## Implementation:

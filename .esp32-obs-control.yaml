@@ -300,6 +300,58 @@ interval:
                 payload: online
                 retain: true
 
+  # Combined status snapshot: all inputs, relays and the roof cover in one
+  # JSON object on ${mqtt_prefix}/status_json (retained).
+  - interval: ${status_json_interval}
+    then:
+      - if:
+          condition:
+            mqtt.connected:
+          then:
+            - mqtt.publish_json:
+                topic: "${mqtt_prefix}/status_json"
+                retain: true
+                payload: |-
+                  auto add = [](JsonObject parent, const char *key, const char *name, bool state) {
+                    JsonObject o = parent[key].to<JsonObject>();
+                    o["name"] = name;
+                    o["state"] = state;
+                  };
+
+                  JsonObject inputs = root["inputs"].to<JsonObject>();
+                  add(inputs, "di1", "Fully Open", id(di1).state);
+                  add(inputs, "di2", "Fully Closed", id(di2).state);
+                  add(inputs, "di3", "Power Present", id(di3).state);
+                  add(inputs, "di4", "${input_4_name}", id(di4).state);
+                  add(inputs, "di5", "${input_5_name}", id(di5).state);
+                  add(inputs, "di6", "${input_6_name}", id(di6).state);
+                  add(inputs, "di7", "${input_7_name}", id(di7).state);
+                  add(inputs, "di8", "${input_8_name}", id(di8).state);
+
+                  JsonObject relays = root["relays"].to<JsonObject>();
+                  add(relays, "relay1", "Roof Open", id(relay1_gpio).state);
+                  add(relays, "relay2", "Roof Close", id(relay2_gpio).state);
+                  add(relays, "relay3", "${relay_3_name}", id(relay3).state);
+                  add(relays, "relay4", "${relay_4_name}", id(relay4).state);
+                  add(relays, "relay5", "${relay_5_name}", id(relay5).state);
+                  add(relays, "relay6", "${relay_6_name}", id(relay6).state);
+                  add(relays, "relay7", "${relay_7_name}", id(relay7).state);
+                  add(relays, "relay8", "${relay_8_name}", id(relay8).state);
+
+                  JsonObject roof = root["cover"].to<JsonObject>();
+                  float pos = id(roof_cover).position;
+                  roof["state"] = pos >= 1.0f ? "open" : (pos <= 0.0f ? "closed" : "partial");
+                  roof["position"] = (int) roundf(pos * 100.0f);
+                  switch (id(roof_cover).current_operation) {
+                    case cover::COVER_OPERATION_OPENING: roof["operation"] = "opening"; break;
+                    case cover::COVER_OPERATION_CLOSING: roof["operation"] = "closing"; break;
+                    default:                      roof["operation"] = "idle"; break;
+                  }
+
+                  root["maintenance_mode"] = id(maintenance_mode).state;
+                  root["safe"] = id(global_is_safe) == 1;
+                  root["roof_fault"] = id(roof_fault);
+
   # Stale safety watchdog: if the safety publisher goes quiet (including no
   # data at all since boot), treat as unsafe.
   - interval: 5s

@@ -104,10 +104,11 @@ is derived from those settings.
 
 | Setting | Default | Description |
 |---|---|---|
-| `obsid` | `1` | Observatory number. It sets the device name and hostname `obs-<obsid>-controller`, the MQTT topic prefix `observatory/obs<obsid>`, and the friendly name `Obs <obsid> Roof Control`. |
+| `obsid` | `1` | Observatory number. It sets the device name and hostname `obs-<obsid>-controller`, the MQTT topic prefix `observatory/<obsid>`, and the friendly name `Obs <obsid> Roof Control`. |
 | `close_on_power_loss` | `0` | `1` closes the roof automatically when Power Present (DI 3) goes off, and at boot if power is already missing. `0` turns this off. |
 | `roof_max_travel_time` | `90s` | Longest time the motor may run before reaching a limit switch. If it runs out, the motor stops and a fault is set. Use a value somewhat longer than a normal full open or close. |
 | `safety_timeout` | `"120"` | Seconds without a `safety/issafe` message before the controller treats conditions as **unsafe**. Set it several times longer than your safety publisher's interval. |
+| `status_json_interval` | `15s` | How often the combined JSON snapshot is published to `<prefix>/status_json`. See [Combined JSON status](#combined-json-status). |
 | `input_4_name` … `input_8_name` | `"DI 4"` … | Display names for the spare inputs. |
 | `relay_3_name` … `relay_8_name` | `"Relay 3"` … | Display names for the spare relays. |
 
@@ -294,8 +295,8 @@ meant for a trusted local network only.
 
 ## MQTT topics
 
-Topics below use `<prefix>` = `observatory/obs<obsid>`, for example
-`observatory/obs1`. MQTT discovery is **disabled**, because Home Assistant
+Topics below use `<prefix>` = `observatory/<obsid>`, for example
+`observatory/1`. MQTT discovery is **disabled**, because Home Assistant
 uses the native API.
 
 ### Control
@@ -348,13 +349,46 @@ lowercase with spaces replaced by underscores.
 | `<prefix>/text_sensor/last_safety_message/state` | UTC time of the last safety message, e.g. `2026-11-28T18:52:00Z` |
 | `<prefix>/text_sensor/ip_address/state` etc. | Network information |
 
+### Combined JSON status
+
+Every `status_json_interval` (default 15 s) the controller publishes a
+retained snapshot of all inputs, relays and the roof cover on
+`<prefix>/status_json`:
+
+```json
+{
+  "inputs": {
+    "di1": {"name": "Fully Open", "state": false},
+    "di2": {"name": "Fully Closed", "state": true},
+    "di3": {"name": "Power Present", "state": true},
+    "di4": {"name": "DI 4", "state": false}
+  },
+  "relays": {
+    "relay1": {"name": "Roof Open", "state": false},
+    "relay2": {"name": "Roof Close", "state": false},
+    "relay3": {"name": "Relay 3", "state": false}
+  },
+  "cover": {"state": "closed", "position": 0, "operation": "idle"},
+  "maintenance_mode": false,
+  "safe": true,
+  "roof_fault": 0
+}
+```
+
+(`di5`–`di8` and `relay4`–`relay8` are left out above for brevity.) Keys are
+fixed; `name` follows the configured substitution. `relay1`/`relay2` are the
+actual open/close motor relays. `cover.state` is `open` / `closed` /
+`partial`, `cover.position` is `0`–`100`, `cover.operation` is `idle` /
+`opening` / `closing`. `roof_fault` uses the codes 0 = none, 1 = open
+timeout, 2 = close timeout, 3 = both limits active.
+
 The spare inputs and relays take their topic from the configured name. For
 example, `relay_3_name: "Mount Power"` gives
 `<prefix>/switch/mount_power/state` and `…/command`. To see every topic the
 device actually uses:
 
 ```sh
-mosquitto_sub -h <broker> -u <user> -P <pass> -t 'observatory/obs1/#' -v
+mosquitto_sub -h <broker> -u <user> -P <pass> -t 'observatory/1/#' -v
 ```
 
 ---
